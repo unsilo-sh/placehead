@@ -59,6 +59,7 @@ Keep the workflow's output outside this repository, or in the ignored directorie
 | Path | Holds | Runs at |
 |---|---|---|
 | `SECURITY.md` | Data-protection practices, for a security review | |
+| `CHECKLIST.md` | A step-by-step walkthrough for a partner, from setup to S1 results | Partner |
 | `skills/placehead-export/` | The skill: extract, obfuscate, verify, audit and reveal tools, the def2graph reader, the field list and an offline viewer | Partner |
 | `analysis/` | An example analysis, `headroom.py`, and its results viewer. It shows the kind of work unsilo does on an export | unsilo |
 | `examples/sparse_mem_core/` | A synthetic 48-memory design, to try the skill on | Either |
