@@ -145,6 +145,8 @@ const mm = v => (v / 1000).toLocaleString(undefined, { maximumFractionDigits: 0 
 const signed = (v, f = fmt) => Math.abs(v) < 0.5 ? "0" : `${v < 0 ? "−" : "+"}${f(Math.abs(v))}`;
 const pct = (v, b) => `${v <= b ? "−" : "+"}${Math.abs(100 * (v - b) / b).toFixed(0)}%`;
 let R = null, opened = false;
+// Units of lengths: um, or site widths for a grid export (U.s for a path, U.b for a thousand of them).
+let U = { s: "µm", b: "mm" };
 // target: the variant selected in the Variants view; it locks the path. focus: the variant shown on the floorplan.
 const state = { metric: "worst", target: null, focus: 0, zoom: {}, scale: "dist" };   // zoom: per view, {x0, x1, y0, y1} in the view's units
 
@@ -154,9 +156,21 @@ function check(d) {
   if (d.format !== FORMAT) return `The file's format is "${d.format ?? "missing"}". This page reads "${FORMAT}". Write it with headroom.py.`;
   return ["geometry", "base", "variants", "paths"].every(k => k in d) ? null : "The file has no geometry, base, variants or paths.";
 }
+// A grid export's results have y in rows. Draw them with y in site widths (rows times the shared
+// ratio), so the floorplan keeps its shape and every axis is in the unit of the lengths.
+function toSiteY(d, r) {
+  const g = d.geometry, P = p => [p[0], p[1] * r];
+  g.die = [g.die[0], g.die[1] * r, g.die[2], g.die[3] * r];
+  g.bank_size = P(g.bank_size); g.start_pos = g.start_pos.map(P); g.pin_y *= r;
+  d.settings.KEEPOUTS = (d.settings.KEEPOUTS || []).map(k => [k[0], k[1] * r, k[2], k[3] * r]);
+  for (const v of d.variants) { v.pos = v.pos.map(P); v.worst_path.from = P(v.worst_path.from); v.worst_path.to = P(v.worst_path.to); }
+  d.units = { ...d.units, y: "site" };
+}
 function load(d, source) {
   const err = check(d);
   if (err) { $("loadmsg").textContent = `Not loaded: ${err}`; $("loadmsg").className = "note err"; return; }
+  U = d.units && d.units.length === "site" ? { s: "sites", b: "k sites" } : { s: "µm", b: "mm" };
+  if (d.units && d.units.y === "row") toSiteY(d, d.units.ratio);
   R = d; $("src").textContent = source; $("loadmsg").textContent = ""; $("app").hidden = false;
   $("dname").textContent = d.geometry.design; document.title = `${d.geometry.design} Placement Headroom`;
   state.target = state.focus = d.variants.reduce((a, v) => (v.worst < a.worst || (v.worst === a.worst && v.total < a.total)) ? v : a).id;
@@ -195,14 +209,14 @@ function tiles() {
   const s = step(), b = R.base, path = pathTo(s.id).slice(1), n = k => path.filter(v => kindOf(v) === k).length;
   const wp = s.worst_path;
   $("tiles").innerHTML = `
-    <div class="tile"><span class="label">Worst path</span><span class="v">${fmt(s.worst)} µm</span>
-      <span class="d"><b>${pct(s.worst, b.line.worst)}</b> from ${fmt(b.line.worst)} µm</span></div>
-    <div class="tile"><span class="label">Total</span><span class="v">${mm(s.total)} mm</span>
-      <span class="d"><b>${pct(s.total, b.line.total)}</b> from ${mm(b.line.total)} mm</span></div>
+    <div class="tile"><span class="label">Worst path</span><span class="v">${fmt(s.worst)} ${U.s}</span>
+      <span class="d"><b>${pct(s.worst, b.line.worst)}</b> from ${fmt(b.line.worst)} ${U.s}</span></div>
+    <div class="tile"><span class="label">Total</span><span class="v">${mm(s.total)} ${U.b}</span>
+      <span class="d"><b>${pct(s.total, b.line.total)}</b> from ${mm(b.line.total)} ${U.b}</span></div>
     <div class="tile wide"><span class="label">Cost in moves</span><span class="d"><b>${path.length}</b> from today: ${n("port")} port, ${n("mirror")} mirror${n("bank") ? `, ${n("bank")} bank relocation` : ""}.
       The worst path runs from the <span class="mono">${esc(wp.port)}</span> pin to <span class="mono">${esc(wp.bank)}.${esc(wp.pin)}</span>.</span></div>
     <div class="tile wide"><span class="label">Today's gates</span><span class="d">With the gates where they sit now, today's total is
-      <b>${mm(b.now.total)} mm</b>, ${pct(b.now.total, b.line.total).replace("+", "")} more than its bound. Every number above is a bound.</span></div>`;
+      <b>${mm(b.now.total)} ${U.b}</b>, ${pct(b.now.total, b.line.total).replace("+", "")} more than its bound. Every number above is a bound.</span></div>`;
 }
 
 function moves() {
@@ -215,8 +229,8 @@ function moves() {
   $("pathHead").textContent = `Path from today to variant ${state.target}`;
   $("mlist").innerHTML = path.map((v, i) => {
     const k = kindOf(v), [, ...rest] = v.move.split(": "), prev = path[i - 1];
-    const gain = prev ? `<span class="gain">worst ${signed(v.worst - prev.worst)} µm, total ${signed(v.total - prev.total, mm)} mm</span>`
-                      : `<span class="gain">worst ${fmt(v.worst)} µm, total ${mm(v.total)} mm</span>`;
+    const gain = prev ? `<span class="gain">worst ${signed(v.worst - prev.worst)} ${U.s}, total ${signed(v.total - prev.total, mm)} ${U.b}</span>`
+                      : `<span class="gain">worst ${fmt(v.worst)} ${U.s}, total ${mm(v.total)} ${U.b}</span>`;
     return `<button class="move ${v.id === state.focus ? "current" : ""}" type="button" data-id="${v.id}" title="Show this variant on the floorplan">
       <span class="tag ${k === "port" ? "port" : ""}">${k === "today" ? "Today" : k}</span><span class="what">${k === "today" ? "the placement as it is" : esc(rest.join(": "))}</span>${gain}</button>`;
   }).join("");
@@ -257,7 +271,7 @@ function drawPM() {
         const i = Math.floor(q); return u[i] + (q - i) * (u[i + 1] - u[i]); };
       const ticks = (q0, q1) => { const k = Math.max(1, Math.ceil((q1 - q0) / 7)), out = [];
         for (let i = Math.max(0, Math.ceil(q0)); i <= Math.min(u.length - 1, q1); i += k) out.push([u[i], unitFmt(metric)(u[i])]); return out; };
-      return { t, u: inv, ticks, gains: false, label: m => `${m === "worst" ? "worst path" : "total"}, by rank (labels in ${m === "worst" ? "µm" : "mm"})` };
+      return { t, u: inv, ticks, gains: false, label: m => `${m === "worst" ? "worst path" : "total"}, by rank (labels in ${m === "worst" ? U.s : U.b})` };
     }
     if (state.scale === "pct") {
       const t = v => 100 * (v / b - 1), inv = q => b * (1 + q / 100);
@@ -267,7 +281,7 @@ function drawPM() {
     }
     const ticks = (q0, q1) => { const st = nice((q1 - q0) / 6), out = [];
       for (let q = Math.ceil(q0 / st) * st; q <= q1; q += st) out.push([q, unitFmt(metric)(q)]); return out; };
-    return { t: v => v, u: v => v, ticks, gains: true, label: m => m === "worst" ? "worst path, µm" : "total, mm" };
+    return { t: v => v, u: v => v, ticks, gains: true, label: m => m === "worst" ? `worst path, ${U.s}` : `total, ${U.b}` };
   };
   const moves = { t: v => v, u: v => v, gains: false, label: () => "moves from today",
     ticks: (q0, q1) => { const sp = q1 - q0, st = sp > 20 ? 5 : sp > 10 ? 2 : 1, out = [];
@@ -352,7 +366,7 @@ pm.addEventListener("pointermove", e => {
   const b = R.variants[0];
   showTip(e, `<b>variant ${v.id}</b>, ${v.depth} move${v.depth === 1 ? "" : "s"} from today<br>` +
     (v.parent === null ? "today's placement" : `last move: ${esc(v.move)}`) +
-    `<br>worst ${fmt(v.worst)} µm (${pct(v.worst, b.worst)}), total ${mm(v.total)} mm (${pct(v.total, b.total)})` +
+    `<br>worst ${fmt(v.worst)} ${U.s} (${pct(v.worst, b.worst)}), total ${mm(v.total)} ${U.b} (${pct(v.total, b.total)})` +
     (v.via.length ? `<br><span style="color:var(--muted)">On the path of: ${[...new Set(v.via.map(x => viaLabel(x).replace(/^search, /, "the search allowed ")
       + (x.startsWith("best bus order") ? ` (${x.replace("best bus order: ", "")})` : "")))].map(esc).join("; ")}.
       A search is listed once when lowering the worst path first and the total first made the same moves.</span>` : ""));
@@ -390,8 +404,10 @@ $("scaleSeg").addEventListener("click", e => { const b = e.target.closest("[data
 const cv = $("fp"), ctx = cv.getContext("2d");
 let W = 0, H = 0, V = null;
 function layout() {
-  const g = R.geometry, top = Math.max(...R.variants.flatMap(v => v.pos.map(p => p[1] + g.bank_size[1]))) + 50;
-  const x0 = g.die[0] - 20, x1 = g.die[2] + 20, y0 = g.die[1] - 150, y1 = Math.min(top, g.die[3] + 20);
+  // Margins as a share of the die width (20, 50 and 150 um on a 2450 um die), so they fit any units.
+  const g = R.geometry, m = (g.die[2] - g.die[0]) / 2450;
+  const top = Math.max(...R.variants.flatMap(v => v.pos.map(p => p[1] + g.bank_size[1]))) + 50 * m;
+  const x0 = g.die[0] - 20 * m, x1 = g.die[2] + 20 * m, y0 = g.die[1] - 150 * m, y1 = Math.min(top, g.die[3] + 20 * m);
   const want = Math.round(Math.min(cv.clientWidth * (y1 - y0) / (x1 - x0), innerHeight * 0.8));
   if (Math.abs(cv.clientHeight - want) > 1) cv.style.height = want + "px";
   const dpr = devicePixelRatio || 1; W = cv.clientWidth; H = cv.clientHeight;
@@ -430,7 +446,7 @@ function drawFP() {
     ctx.stroke(); ctx.restore();
   }
   if (V.top < g.die[3]) { ctx.fillStyle = C.muted; ctx.font = `11px ${css("--font-body")}`; ctx.textAlign = "left"; ctx.textBaseline = "top";
-    ctx.fillText(`die continues, empty, to y = ${fmt(g.die[3])} µm`, X(g.die[0]) + 8, Y(V.top) + 6); }
+    ctx.fillText(`die continues, empty, to y = ${fmt(g.die[3])} ${U.s}`, X(g.die[0]) + 8, Y(V.top) + 6); }
 
   // banks: colour by worst path, scaled over every result so colours compare across steps
   const all = R.variants.flatMap(v => v.bank_worst), lo = Math.min(...all), hi = Math.max(...all);
@@ -478,7 +494,7 @@ function drawFP() {
   ctx.strokeStyle = C.path; ctx.lineWidth = 2; ctx.setLineDash([7, 4]); ctx.beginPath();
   ctx.moveTo(X(f[0]), Y(f[1])); ctx.lineTo(X(f[0]), Y(t[1])); ctx.lineTo(X(t[0]), Y(t[1])); ctx.stroke(); ctx.setLineDash([]);
   for (const p of [f, t]) { ctx.beginPath(); ctx.arc(X(p[0]), Y(p[1]), 4, 0, Math.PI * 2); ctx.fillStyle = C.path; ctx.fill(); }
-  const lx = (X(f[0]) + X(t[0])) / 2, ly = Y(t[1]) - 8, label = `worst path ${fmt(wp.length)} µm`;
+  const lx = (X(f[0]) + X(t[0])) / 2, ly = Y(t[1]) - 8, label = `worst path ${fmt(wp.length)} ${U.s}`;
   ctx.font = `600 12px ${css("--font-body")}`; ctx.textAlign = "center"; ctx.textBaseline = "bottom";
   ctx.lineWidth = 4; ctx.strokeStyle = C.bg; ctx.strokeText(label, lx, ly); ctx.fillStyle = C.path; ctx.fillText(label, lx, ly);
 }
@@ -491,8 +507,8 @@ cv.addEventListener("pointermove", e => {
   const h = hits.find(h => x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1);
   if (!h) return tip.hidden = true;
   const s = step(), g = R.geometry, i = h.i, st = g.start_pos[i], moved = Math.hypot(s.pos[i][0] - st[0], s.pos[i][1] - st[1]) > 0.5 || s.orient[i] !== "N";
-  showTip(e, `<b>${esc(g.banks[i])}</b> at (${fmt(s.pos[i][0])}, ${fmt(s.pos[i][1])}) µm, ${s.orient[i]}<br>
-    its worst path ${fmt(s.bank_worst[i])} µm, its pins' total ${mm(s.bank_total[i])} mm${moved ? `<br>moved from (${fmt(st[0])}, ${fmt(st[1])}) N` : ""}`);
+  showTip(e, `<b>${esc(g.banks[i])}</b> at (${fmt(s.pos[i][0])}, ${fmt(s.pos[i][1])}) ${U.s}, ${s.orient[i]}<br>
+    its worst path ${fmt(s.bank_worst[i])} ${U.s}, its pins' total ${mm(s.bank_total[i])} ${U.b}${moved ? `<br>moved from (${fmt(st[0])}, ${fmt(st[1])}) N` : ""}`);
 });
 cv.addEventListener("pointerleave", () => tip.hidden = true);
 

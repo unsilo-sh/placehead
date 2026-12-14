@@ -27,13 +27,15 @@ SCHEMA_WORDS = {
     "flop_endpoints", "memory_endpoints", "nets",
     # the optional key for bus roles (its values are checked against ROLES, not here)
     "roles",
+    # the optional key for grid units (--units grid) and its one field
+    "grid", "ratio",
     # values: cell kinds, endpoint types, port directions, and the empty pin of a port endpoint
     "comb", "flop", "memory", "port", "I", "O", "",
 }
 
 TOP_KEYS = {"format", "design", "die", "kinds", "cells", "inst", "ports", "segs", "segInCone",
             "segBus", "segInfo", "cones", "banks", "summary"}
-OPTIONAL_KEYS = {"roles"}
+OPTIONAL_KEYS = {"roles", "grid"}
 
 # Opt-in: the role of a bus, from this fixed list only (unsilo's list; ask to extend it).
 # The export holds the role in "roles", keyed by bus token, and never the bus's real name.

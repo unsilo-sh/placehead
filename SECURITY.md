@@ -16,9 +16,16 @@ These practices apply to the placement graph export. Each one points to where yo
   never sent to unsilo.
 - **Checked before it is sent.** An audit tool compares the export against your own design files,
   and fails if any name from them appears. It also lists exactly what the export still shows.
+- **Your PDK's pitches can stay with you.** With `--units grid`, every x is a count of site widths
+  and every y a count of row heights, so the export holds no length in um. The site width, row
+  height and true shapes of cells and memories stay in your key. The export carries one ratio to
+  relate the two axes, moved at random by up to 10% (`--ratio-fuzz`).
 - **One file, your channel.** A single file leaves your site, through your own approved channel.
 - **Clear about what stays visible.** Obfuscation hides names, not structure: the floorplan shape,
   the connectivity and the cell sizes remain visible. Your team can review these before approving.
+  Grid units hide the pitches, not the counts: memory sizes in sites and rows are exact, and
+  round-number features in um (a die of 2450 um, a port pitch of 4 um) can let a reader guess a
+  pitch. The audit lists these.
 
 ## Where to look
 

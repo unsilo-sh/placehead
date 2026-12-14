@@ -1,4 +1,4 @@
-"""Check that an export is the same design as its graph JSON, with only names, order and scale changed.
+"""Check that an export is the same design as its graph JSON, with only names, order and units changed.
 
 Usage:
     python verify.py work/graph.json export/design.export.json --key work/key.json
@@ -22,9 +22,13 @@ def main(argv=None):
     g, x, key = load_json(args.graph), load_json(args.export), load_json(args.key)
 
     s, (ox, oy) = key["scale"], key["offset"]
-    tol = 0.002 + 1e-6 * s
+    grid = key.get("grid")
+    sx, sy = (1 / grid["site"], 1 / grid["row"]) if grid else (s, s)
+    tol = 0.002 + 1e-6 * max(sx, sy)
     near = lambda a, b: a is None and b is None or (a is not None and b is not None and abs(a - b) <= tol)
-    X, Y, L = (lambda v: (v - ox) * s), (lambda v: (v - oy) * s), (lambda v: None if v is None else v * s)
+    X, Y = (lambda v: (v - ox) * sx), (lambda v: (v - oy) * sy)
+    W, H = (lambda v: None if v is None else v * sx), (lambda v: None if v is None else v * sy)
+    L = lambda v: None if v is None or grid else v * s     # grid exports carry no lengths
     problems = []
 
     def check(ok, what):
@@ -43,7 +47,7 @@ def main(argv=None):
         o = g["inst"][i]
         check(x["kinds"][r[1]] == g["kinds"][o[1]], "instance kind")
         check(key["cell"][x["cells"][r[6]]] == g["cells"][o[6]], "instance cell type")
-        check(all(near(a, b) for a, b in zip(r[2:6], [X(o[2]), Y(o[3]), L(o[4]), L(o[5])])), "instance geometry")
+        check(all(near(a, b) for a, b in zip(r[2:6], [X(o[2]), Y(o[3]), W(o[4]), H(o[5])])), "instance geometry")
     for j, p in enumerate(x["ports"]):
         n = gp[port_real(p[0])]
         node[XI + j] = n
@@ -100,18 +104,32 @@ def main(argv=None):
         check(sorted(xseg[k] for k in b["in"]) == sorted(k for k in o["in"] if k in want), "memory wires in")
         check(sorted(xseg[k] for k in b["out"]) == sorted(k for k in o["out"] if k in want), "memory wires out")
 
+    # grid: the shared ratio is the key's, and within the fuzz of the exact one
+    if grid:
+        r = x.get("grid", {}).get("ratio")
+        check(r == grid["ratio_shared"], "grid ratio differs from the key's")
+        check(r is not None and abs(r / grid["ratio"] - 1) <= grid["ratio_fuzz"] + 0.01,
+              "grid ratio is further from the exact one than --ratio-fuzz allows")
+    else:
+        check("grid" not in x, "the export has a grid ratio but the key has no grid")
+
     # roles: only the ones the key recorded, each on a bus of the export
     check(x.get("roles", {}) == key.get("roles", {}), "roles differ from the key's")
     check(all(t in key["bus"] for t in x.get("roles", {})), "a role names a bus not in the key")
 
     print(f"compared {len(x['inst'])} instances, {len(x['ports'])} ports, {len(xseg)} wires, "
-          f"{len(x['cones'])} cones, {len(x['banks'])} memories (profile {key['profile']}, scale {s:g})")
+          f"{len(x['cones'])} cones, {len(x['banks'])} memories (profile {key['profile']}, "
+          + (f"units grid, shared ratio {grid['ratio_shared']:g})" if grid else f"scale {s:g})"))
     if problems:
         from collections import Counter
         for what, n in Counter(problems).most_common():
             print(f"  FAIL {n} x {what}")
         sys.exit(1)
-    print("PASS: same cells, ports, wires, cones and path lengths. Only names, order and scale differ.")
+    if grid:
+        print("PASS: same cells, ports, wires and cones, in site and row units. Only names, order and "
+              "units differ. Lengths are left for the analysis.")
+    else:
+        print("PASS: same cells, ports, wires, cones and path lengths. Only names, order and scale differ.")
 
 
 if __name__ == "__main__":

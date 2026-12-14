@@ -72,6 +72,10 @@ def schema_problems(g):
     rows("ports", 4, [s, s, num, num])
     rows("segs", 4, [num] * 4)
     rows("segInfo", 6, [idx, s, idx, s, s, lambda v: v is None or num(v)])
+    if "grid" in g and any(r[5] is not None for r in g["segInfo"]):
+        bad.append(("$.segInfo", "a grid export holds a wire length, which would give away the ratio"))
+    if "grid" in g and any(e[4] is not None for c in g["cones"].values() for e in c["e"]):
+        bad.append(("$.cones.<token>.e", "a grid export holds a path length, which would give away the ratio"))
     for f in ("segInCone", "segBus"):
         if len(g[f]) != len(g["segs"]) or any(v not in (0, 1) for v in g[f]):
             bad.append((f"$.{f}", "not one 0 or 1 per wire"))
@@ -87,6 +91,10 @@ def schema_problems(g):
             break
     if set(g["summary"]) != {"flop_endpoints", "memory_endpoints", "nets"}:
         bad.append(("$.summary", "summary keys not in the format"))
+    if "grid" in g:
+        r = g["grid"].get("ratio") if isinstance(g["grid"], dict) else None
+        if set(g["grid"] if isinstance(g["grid"], dict) else ()) != {"ratio"} or not (num(r) and r > 0):
+            bad.append(("$.grid", "not one positive ratio"))
     if "roles" in g:
         buses = {p[0].split("[")[0] for p in g["ports"]}
         if not isinstance(g["roles"], dict) or any(k not in buses or v not in ROLES for k, v in g["roles"].items()):
@@ -112,8 +120,11 @@ def residual(g, key, say):
         edges[min((y - g["die"][1], "bottom"), (g["die"][3] - y, "top"),
                   (x - g["die"][0], "left"), (g["die"][2] - x, "right"))[1]] += 1
     scale = key.get("scale") if key else None
+    grid = g.get("grid")
     unit = "um" if scale == 1 else ("export units (um times the key's scale)" if key else
                                     "export units (um, unless --scale was used)")
+    if grid:
+        unit = "sites x rows"
 
     say("What the export still shows (decide whether each item is acceptable):")
     say(f"  - Die size: {W:g} x {H:g} {unit}.")
@@ -121,13 +132,24 @@ def residual(g, key, say):
         f" of {len(g['cells'])} cell types.")
     say(f"  - Memories: {by_kind.get('memory', 0)}, in {len(mems)} sizes: "
         + ", ".join(f"{w:g} x {h:g}" for w, h in sorted(mems)) + f" {unit}.")
-    say(f"  - Standard-cell heights: {', '.join(f'{h:g}' for h in comb_h[:6])}"
-        f"{' ...' if len(comb_h) > 6 else ''} {unit}. With scale 1, a reader may match the row "
-        "height to a known library or process node.")
+    if grid:
+        say(f"  - Units: x in site widths, y in row heights. The file does not hold either one in um,"
+            " so the row height, site width, and true shapes of cells and memories are not in it.")
+        say(f"  - Shared ratio: one row is about {grid['ratio']:g} sites tall. It was moved at random by"
+            " up to --ratio-fuzz (within 10% by default); the exact ratio is only in the key. A reader"
+            " can still tell libraries whose ratios differ by more than the fuzz.")
+        say(f"  - Standard-cell heights: {', '.join(f'{h:g}' for h in comb_h[:6])}"
+            f"{' ...' if len(comb_h) > 6 else ''} rows. Cell and memory widths in sites are exact,"
+            " so a reader may still compare memory sizes in sites with a known memory compiler's.")
+    else:
+        say(f"  - Standard-cell heights: {', '.join(f'{h:g}' for h in comb_h[:6])}"
+            f"{' ...' if len(comb_h) > 6 else ''} {unit}. With scale 1, a reader may match the row "
+            "height to a known library or process node.")
     say(f"  - Ports: {len(g['ports'])} in {len(buses)} buses (widths {', '.join(map(str, widths[:12]))}"
         f"{' ...' if len(widths) > 12 else ''}), on edges: "
         + ", ".join(f"{n} {e}" for e, n in edges.most_common()) + ". Port order along each edge is visible.")
-    say(f"  - Nets: {g['summary']['nets']}. Wires: {len(g['segs'])}, each with both end points and its length.")
+    say(f"  - Nets: {g['summary']['nets']}. Wires: {len(g['segs'])}, each with both end points"
+        + (" (no lengths: grid units)." if grid else " and its length."))
     say("  - Connectivity: which cell drives which. With cell sizes and kinds, a reader can rebuild the"
         " gate-level structure of the cones, but not its names or logic functions.")
     say("  - Placement: the position of every exported cell, so the floorplan picture is visible.")

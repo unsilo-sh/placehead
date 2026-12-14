@@ -38,7 +38,15 @@ python3 analysis/headroom.py design.export.json --k 48 --ports 2 --orders \
 
 `--keepout X0,Y0,X1,Y1` (repeatable) reserves a rectangle no memory may overlap, for example a
 channel kept for logic. The memory spacing, die margin, pin keep-out and grid step are unsilo's
-choices, at the top of the file.
+choices, at the top of the file; `--gap`, `--margin`, `--pin-keepout` and `--step` override them.
+
+**Grid units.** For an export made with `--units grid`, x is in site widths and y in row heights.
+`headroom.py` reads the export's shared ratio and scores |dx| + ratio * |dy|, in site widths. The
+spacing settings are then given in row heights (`GRID_SETTINGS`: about the um defaults on a
+1.4 um row) and apply as the same length on both axes. Keep-outs are in sites and rows. The
+partner's `reveal.py` turns the results back into um. On the synthetic design, a grid run whose
+shared ratio was 0.5% off the exact one gave scores within 0.3% of the um run. The error grows
+with the fuzz, and only on the vertical part of each path.
 
 The results (format `placehead-headroom/2`) hold every variant tried. Each variant names its
 parent, the variant one move before it, so any variant traces back to today's placement.

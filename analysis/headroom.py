@@ -6,7 +6,11 @@ Usage:
 Paths: the wires in def2graph's cones from an input port, through gates, to a bank input pin,
 and from a bank output pin, through gates, to an output port.
 
-Scores, in um of wire:
+Units: um, or for an export made with --units grid, x in site widths and y in row heights.
+A grid export carries "grid.ratio", the row height in site widths, which the owner has moved at
+random by up to 10%. A length is then |dx| + ratio * |dy|, in site widths.
+
+Scores, in um of wire (site widths for a grid export):
   worst  the longest path
   total  the sum, over bank pins, of each pin's longest path
 
@@ -24,7 +28,8 @@ Search: for each port budget P, the best port moves first (greedy), then up to K
 (greedy), once to lower the worst path first and once to lower the total first.
 
 Our choices, not the spec's: bank spacing GAP, die margin MARGIN, the keep-out above the pin
-row PIN_KEEPOUT, the position grid STEP, the scores, and the search order.
+row PIN_KEEPOUT, the position grid STEP, the scores, and the search order. They are in um, or in
+row heights for a grid export (GRID_SETTINGS); each applies as the same length on both axes.
 """
 import argparse
 import bisect
@@ -36,7 +41,9 @@ import numpy as np
 from scipy.optimize import linprog
 from scipy.sparse import coo_matrix
 
-GAP, MARGIN, PIN_KEEPOUT, STEP = 15.0, 10.0, 20.0, 10.0
+GAP, MARGIN, PIN_KEEPOUT, STEP = 15.0, 10.0, 20.0, 10.0           # um
+GRID_SETTINGS = {"GAP": 10.0, "MARGIN": 7.0, "PIN_KEEPOUT": 14.0, "STEP": 7.0}   # row heights
+SET = {}        # the settings in use, as lengths: um, or site widths for a grid export
 KEEPOUTS = []   # rectangles (x0, y0, x1, y1) no bank may overlap, e.g. an aisle kept for logic
 ORIENTS = ("N", "FN", "FS", "S")
 SIGNS = np.array([[1, 1], [1, -1], [-1, 1], [-1, -1]], float)
@@ -51,6 +58,12 @@ def flip(off, w, h, o):
 class Design:
     def __init__(self, g):
         self.g = g
+        # r: a row height in x units. 1 in um. The y axis of every length is weighted by r.
+        self.r = float(g["grid"]["ratio"]) if "grid" in g else 1.0
+        self.S = SIGNS * [1.0, self.r]
+        self.tol = 0.3 if "grid" in g else 0.05      # pin offsets agree to 0.05 um, or 0.3 sites (wire ends are rounded to 0.01 um)
+        self.units = ({"x": "site", "y": "row", "length": "site", "ratio": self.r} if "grid" in g
+                      else {"x": "um", "y": "um", "length": "um"})
         NI = self.NI = len(g["inst"])
         self.die = g["die"]
         self.name = name = lambda n: g["inst"][n][0] if n < NI else g["ports"][n - NI][0]
@@ -72,7 +85,7 @@ class Design:
         for bi, b in enumerate(self.banks):
             for p in pins:
                 if (b, p) in pin_xy:
-                    assert np.allclose(np.array(pin_xy[(b, p)]) - self.bpos[bi], off[p], atol=0.05), (b, p)
+                    assert np.allclose(np.array(pin_xy[(b, p)]) - self.bpos[bi], off[p], atol=self.tol), (b, p)
 
         # The ports each bank pin's paths reach, along cone wires through gates: back from an
         # input pin to input ports, forward from an output pin to output ports. def2graph lists
@@ -139,11 +152,11 @@ class Design:
         """Per bank pin and sign pair s: min over its ports of s . port. Then the longest straight
         line from a point P to those ports is max over s of (s . P - extreme[s])."""
         pxy = self.port_xy(order)
-        return np.array([[min(s @ np.array(pxy[p]) for p in ports) for s in SIGNS] for ports in self.reach])
+        return np.array([[min(s @ np.array(pxy[p]) for p in ports) for s in self.S] for ports in self.reach])
 
     def pin_worst(self, P, E):
         """P (..., pins, 2) pin positions -> (..., pins) longest straight line to the pin's ports."""
-        return (P[..., None, :] * SIGNS).sum(-1).__sub__(E).max(-1)
+        return (P[..., None, :] * self.S).sum(-1).__sub__(E).max(-1)
 
     def bank_scores(self, st, E):
         out = []
@@ -161,7 +174,7 @@ class Design:
         P = st["pos"][b] + flip(self.off, self.w, self.h, st["orient"][b])
         v = self.pin_worst(P, E)
         j = int(v.argmax())
-        port = max(self.reach[j], key=lambda n: abs(pxy[n][0] - P[j][0]) + abs(pxy[n][1] - P[j][1]))
+        port = max(self.reach[j], key=lambda n: abs(pxy[n][0] - P[j][0]) + self.r * abs(pxy[n][1] - P[j][1]))
         return {"bank_worst": bs[:, 0].round(1).tolist(), "bank_total": bs[:, 1].round(1).tolist(),
                 "worst_path": {"bank": self.name(self.banks[b]), "pin": self.pins[j], "port": port,
                                "length": round(float(v[j]), 1), "from": [round(c, 2) for c in pxy[port]],
@@ -180,8 +193,9 @@ class Design:
 
     # ---- bank moves: one score grid for every bank, since all banks reach the same ports ----
     def grid_axes(self):
-        x = np.arange(self.die[0] + MARGIN, self.die[2] - MARGIN - self.w + 1e-6, STEP)
-        y = np.arange(self.die[1] + PIN_KEEPOUT, self.die[3] - MARGIN - self.h + 1e-6, STEP)
+        r, m = self.r, SET["MARGIN"]
+        x = np.arange(self.die[0] + m, self.die[2] - m - self.w + 1e-6, SET["STEP"])
+        y = np.arange(self.die[1] + SET["PIN_KEEPOUT"] / r, self.die[3] - m / r - self.h + 1e-6, SET["STEP"] / r)
         return x, y
 
     def score_grid(self, E):
@@ -196,8 +210,9 @@ class Design:
 
     def blocked_by(self, x, y, pos):
         """Grid cells where a bank would come within GAP of a bank at pos."""
-        bx = (x > pos[0] - self.w - GAP) & (x < pos[0] + self.w + GAP)
-        by = (y > pos[1] - self.h - GAP) & (y < pos[1] + self.h + GAP)
+        gx, gy = SET["GAP"], SET["GAP"] / self.r
+        bx = (x > pos[0] - self.w - gx) & (x < pos[0] + self.w + gx)
+        by = (y > pos[1] - self.h - gy) & (y < pos[1] + self.h + gy)
         return by[:, None] & bx[None, :]
 
     def kept_out(self, x, y):
@@ -322,10 +337,10 @@ class Design:
                 le(td + [(v, -c) for v, c in ts] + [(E + e, -1.0)], cs - cd)
                 le([(v, -c) for v, c in td] + ts + [(E + e, -1.0)], cd - cs)
             if k in A_set:      # arrival(sink) >= arrival(driver) + wire
-                le(([(aA + gi[d], 1.0)] if d in gi else []) + [(EX + e, 1.0), (EY + e, 1.0),
+                le(([(aA + gi[d], 1.0)] if d in gi else []) + [(EX + e, 1.0), (EY + e, self.r),
                    ((aA + gi[s]) if s in gi else sA[(s, sp)], -1.0)], 0.0)
             else:               # departure(driver) >= wire + departure(sink)
-                le(([(dB + gi[s], 1.0)] if s in gi else []) + [(EX + e, 1.0), (EY + e, 1.0),
+                le(([(dB + gi[s], 1.0)] if s in gi else []) + [(EX + e, 1.0), (EY + e, self.r),
                    ((dB + gi[d]) if d in gi else sB[(d, dp)], -1.0)], 0.0)
         c = np.zeros(nv)
         for v in list(sA.values()) + list(sB.values()):
@@ -476,12 +491,21 @@ def main(argv=None):
     ap.add_argument("--orders", action="store_true",
                     help="also score every bus order, banks mirrored in place, and add a path to each best one (about a minute for 8 buses)")
     ap.add_argument("--keepout", action="append", default=[], metavar="X0,Y0,X1,Y1",
-                    help="a rectangle no bank may overlap, in um; repeat for more")
+                    help="a rectangle no bank may overlap, in export units (um, or sites and rows); repeat for more")
+    for k in ("gap", "margin", "pin-keepout", "step"):
+        ap.add_argument(f"--{k}", type=float, help=f"override {k.upper().replace('-', '_')}: um, or row heights for a grid export")
     ap.add_argument("-o", "--out", default="out/headroom.json")
     args = ap.parse_args(argv)
     KEEPOUTS[:] = [tuple(float(v) for v in k.split(",")) for k in args.keepout]
 
     D = Design(json.load(open(args.graph)))
+    grid = "grid" in D.g
+    for k, v in (GRID_SETTINGS if grid else {"GAP": GAP, "MARGIN": MARGIN, "PIN_KEEPOUT": PIN_KEEPOUT, "STEP": STEP}).items():
+        given = getattr(args, k.lower())
+        SET[k] = (v if given is None else given) * D.r       # as a length: row heights times the ratio
+    unit, big = ("sites", "k sites") if grid else ("um", "mm")
+    if grid:
+        print(f"grid units: x in sites, y in rows, lengths in sites with ratio {D.r:g}")
     st0 = D.initial()
     base = {"line": dict(zip(("worst", "total"), D.scores(st0))),
             "now": dict(zip(("worst", "total"), D.wire_scores(st0, free_gates=False)))}
@@ -489,7 +513,7 @@ def main(argv=None):
         base["lp"] = dict(zip(("worst", "total"), D.wire_scores(st0, free_gates=True)))
     print(f"{len(D.pins)} pins per bank on cone paths; {len(D.banks)} banks")
     for k, v in base.items():
-        print(f"current, {k:5s}: worst {v['worst']:6.0f} um, total {v['total'] / 1000:7.1f} mm")
+        print(f"current, {k:5s}: worst {v['worst']:6.0f} {unit}, total {v['total'] / 1000:7.1f} {big}")
 
     tree, paths = Tree(D), []
     for objective in ("worst", "total"):
@@ -502,10 +526,10 @@ def main(argv=None):
             paths.append(order_path(D, tree, order, orient, f"best bus order: {' '.join(order)}"))
     for pth in paths:
         v = tree.vs[pth["path"][-1]]
-        print(f"{pth['via']}: {len(pth['path']) - 1} moves, worst {v['worst']:6.0f} um, total {v['total'] / 1000:7.1f} mm")
+        print(f"{pth['via']}: {len(pth['path']) - 1} moves, worst {v['worst']:6.0f} {unit}, total {v['total'] / 1000:7.1f} {big}")
     print(f"{len(tree.vs)} variants")
-    json.dump({"format": "placehead-headroom/2", "geometry": D.geometry(),
-               "settings": {"GAP": GAP, "MARGIN": MARGIN, "PIN_KEEPOUT": PIN_KEEPOUT, "STEP": STEP, "KEEPOUTS": KEEPOUTS},
+    json.dump({"format": "placehead-headroom/2", "units": D.units, "geometry": D.geometry(),
+               "settings": {**SET, "KEEPOUTS": KEEPOUTS},
                "pins": D.pins, "base": base, "variants": tree.vs, "paths": paths}, open(args.out, "w"), separators=(",", ":"))
     print("wrote", args.out)
 

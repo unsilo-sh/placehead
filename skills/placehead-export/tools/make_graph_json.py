@@ -44,6 +44,47 @@ def read_lef(paths):
     return macros
 
 
+def read_sites(paths):
+    """{site name: (width, height)} for every SITE the LEF files define, in um."""
+    sites = {}
+    for path in paths:
+        text = Path(path).read_text()
+        for m in re.finditer(r"^SITE\s+(\S+)(.*?)^END\s+\1\b", text, re.S | re.M):
+            size = re.search(r"SIZE\s+([\d.]+)\s+BY\s+([\d.]+)", m.group(2))
+            if size:
+                sites[m.group(1)] = (float(size.group(1)), float(size.group(2)))
+    return sites
+
+
+def read_rows(def_path):
+    """{site name: count} of the DEF's ROW statements, and the site pitch they step by (DEF units)."""
+    rows, step = {}, {}
+    pat = re.compile(r"\s*ROW\s+\S+\s+(\S+)\s+-?\d+\s+-?\d+\s+\S+(?:\s+DO\s+\d+\s+BY\s+\d+"
+                     r"(?:\s+STEP\s+(\d+)\s+(\d+))?)?")
+    with open(def_path) as f:
+        for line in f:
+            m = pat.match(line)
+            if m:
+                rows[m.group(1)] = rows.get(m.group(1), 0) + 1
+                if m.group(2):
+                    step.setdefault(m.group(1), int(m.group(2)))
+    return rows, step
+
+
+def site_grid(def_path, lef_paths, dbu):
+    """The placement grid: site width and row height in um, from the DEF's most used row site
+    and its LEF SITE size. None if the files do not say."""
+    rows, step = read_rows(def_path)
+    sites = read_sites(lef_paths)
+    used = [s for s in sorted(rows, key=rows.get, reverse=True) if s in sites]
+    if not used:
+        return None
+    w, h = sites[used[0]]
+    if step.get(used[0]):
+        w = step[used[0]] / dbu      # the row's STEP is the pitch the placer used
+    return {"site": round(w, 6), "row": round(h, 6), "dbu": dbu}
+
+
 def orient(x, y, w, h, o):
     """A point in a cell's LEF frame, moved to its placed frame (origin at the placed lower-left)."""
     return {"N": (x, y), "S": (w - x, h - y), "FN": (w - x, y), "FS": (x, h - y),
@@ -297,6 +338,10 @@ def main(argv=None):
                     "memory_endpoints": summary["cell_boundaries"]["memory_endpoints_total"],
                     "nets": summary["graph_stats"]["signal_nets"]},
     }
+    # The placement grid, for obfuscate.py --units grid. Stays in this file and the key only.
+    grid = site_grid(args.def_path, args.lef, dbu)
+    if grid:
+        data["grid"] = grid
     blob = json.dumps(data, separators=(",", ":"))
     Path(args.out).write_text(blob)
     print(f"wrote {args.out} ({len(blob) // 1024} KB), {len(segs)} wires")

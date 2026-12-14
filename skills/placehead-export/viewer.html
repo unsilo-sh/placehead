@@ -199,6 +199,39 @@ function check(D) {
 // Interactive elements are replaced by bare copies, which drop the previous design's listeners.
 function fresh(ids) { for (const id of ids) { const el = document.getElementById(id); el.replaceWith(el.cloneNode(false)); } }
 
+// A grid export (obfuscate.py --units grid) has x in site widths, y in row heights, and no lengths.
+// Put y in site widths with the file's shared ratio, then measure each wire and each cone path
+// from the wire ends, the way make_graph_json.py does, so the page reads it like any other export.
+function fromGrid(D) {
+  const r = D.grid.ratio, NI = D.inst.length;
+  D.die = [D.die[0], D.die[1] * r, D.die[2], D.die[3] * r];
+  for (const q of D.inst) { q[3] *= r; q[5] *= r; }
+  for (const q of D.ports) q[3] *= r;
+  for (const q of D.segs) { q[1] *= r; q[3] *= r; }
+  D.segInfo.forEach((si, k) => { const q = D.segs[k]; si[5] = Math.abs(q[0] - q[2]) + Math.abs(q[1] - q[3]); });
+  const SI = D.segInfo, comb = n => n < NI && D.kinds[D.inst[n][1]] === "comb";
+  for (const [name, c] of Object.entries(D.cones)) {
+    const port = NI + D.ports.findIndex(p => p[0] === name), inward = c.d === "I";
+    const near = inward ? 2 : 0, far = inward ? 0 : 2, nearPin = inward ? 3 : 1;
+    const by = new Map();
+    for (const k of c.s) { const n = SI[k][near]; by.has(n) || by.set(n, []); by.get(n).push(k); }
+    const memo = new Map();
+    const node = n => {           // longest wire length from the port to node n (or n to the port)
+      if (n === port) return 0;
+      if (!comb(n)) return -Infinity;
+      if (memo.has(n)) return memo.get(n);
+      memo.set(n, -Infinity);
+      const v = Math.max(-Infinity, ...(by.get(n) || []).map(k => SI[k][5] + node(SI[k][far])));
+      memo.set(n, v); return v;
+    };
+    for (const e of c.e) {
+      const ks = (by.get(e[0]) || []).filter(k => !e[1] || SI[k][nearPin] === e[1]);
+      const v = e[0] === port ? 0 : Math.max(-Infinity, ...ks.map(k => SI[k][5] + node(SI[k][far])));
+      e[4] = Number.isFinite(v) ? v : 0;
+    }
+  }
+}
+
 function load(D, source) {
   const msg = document.getElementById("loadmsg"), err = check(D);
   if (err) { msg.textContent = `Not loaded: ${err}`; msg.className = "note err"; return; }
@@ -207,6 +240,8 @@ function load(D, source) {
   msg.textContent = ""; msg.className = "note";
   document.getElementById("app").hidden = false;
   document.title = `${D.design} Port Cones`;
+  if (D.grid) fromGrid(D);
+  window.UNIT = D.grid ? "sites" : "µm";
   boot(D);
 }
 
@@ -262,7 +297,7 @@ function boot(D) {
     [fmt(NI), "cells"], [kc("memory"), "memory banks"], [kc("flop"), "flops"],
     [D.ports.length, `top-level pins (${counts.in} in, ${counts.out} out)`],
     [fmt(D.summary.memory_endpoints), "memory endpoints"], [fmt(D.summary.flop_endpoints), "flop endpoints"],
-    [`${D.die[2] - D.die[0]} × ${D.die[3] - D.die[1]}`, "µm die"],
+    [`${fmt(D.die[2] - D.die[0])} × ${fmt(D.die[3] - D.die[1])}`, `${UNIT} die`],
   ].map(([v, l]) => `<li><b>${v}</b> ${l}</li>`).join("");
 
   // ---- selection ----
@@ -414,7 +449,7 @@ function boot(D) {
     return describe(n) + (pins ? `<br>pins on drawn wires: ${pins}` : "");
   }
   const segTip = k => { const q = SI[k];
-    return `wire on net <b>${esc(q[4])}</b><br>${esc(nameOf(q[0]))}.${esc(q[1])} → ${esc(nameOf(q[2]))}.${esc(q[3])}<br>${q[5].toFixed(1)} µm${D.segInCone[k] ? "" : ", outside every cone"}`; };
+    return `wire on net <b>${esc(q[4])}</b><br>${esc(nameOf(q[0]))}.${esc(q[1])} → ${esc(nameOf(q[2]))}.${esc(q[3])}<br>${q[5].toFixed(1)} ${UNIT}${D.segInCone[k] ? "" : ", outside every cone"}`; };
 
   function drawFP() {
     if (!W) return;
@@ -537,7 +572,7 @@ function boot(D) {
     if (i >= NI) { const p = D.ports[i - NI], c = D.cones[p[0]];
       return `<b>${esc(p[0])}</b> · ${p[1] === "I" ? "input" : "output"} pin<br>${c.m.length} cone nodes, depth ${c.depth}, ${c.e.length} endpoints`; }
     const r = D.inst[i];
-    return `<b>${esc(r[0])}</b> · ${esc(D.cells[r[6]])}<br>${D.kinds[r[1]] === "comb" ? "logic gate" : D.kinds[r[1]]} at (${r[2].toFixed(1)}, ${r[3].toFixed(1)}) µm`;
+    return `<b>${esc(r[0])}</b> · ${esc(D.cells[r[6]])}<br>${D.kinds[r[1]] === "comb" ? "logic gate" : D.kinds[r[1]]} at (${r[2].toFixed(1)}, ${r[3].toFixed(1)}) ${UNIT}`;
   }
 
   let drag = null;
@@ -620,7 +655,7 @@ function boot(D) {
         </div>
         <p class="note">${by("memory").length} on memory, ${flops.length} on flops${by("port").length ? `, ${by("port").length} on other pins` : ""}.
           ${flops.length ? `Flops reached: ${[...new Set(flops.map(e => nameOf(e.i)))].slice(0, 6).map(esc).join(", ")}${flops.length > 6 ? "…" : ""}.` : ""}</p>
-        ${rows.length ? `<div class="tscroll"><table><thead><tr><th>Bank</th><th class="n">Pins</th><th class="n">Min depth</th><th class="n">Wire µm</th></tr></thead>
+        ${rows.length ? `<div class="tscroll"><table><thead><tr><th>Bank</th><th class="n">Pins</th><th class="n">Min depth</th><th class="n">Wire ${UNIT}</th></tr></thead>
           <tbody>${rows.map(r => `<tr><td class="mono">${esc(r.b)}</td><td class="n">${r.n}</td><td class="n">${r.dmin}</td><td class="n">${fmt(r.dist)}</td></tr>`).join("")}</tbody></table></div>` : ""}`;
     } else if (sel.kind === "cell") {
       const r = D.inst[sel.i], c = sel.cone ||= cellCone(sel.i);
@@ -636,7 +671,7 @@ function boot(D) {
           <div class="stat"><div class="label">Wires out</div><div class="v">${c.down.length}</div></div>
           <div class="stat"><div class="label">In cones of</div><div class="v">${inCones.length}</div></div>
         </div>
-        <p class="note">The longest wire path into it is ${fmt(c.upLen)} µm, and out of it ${fmt(c.dnLen)} µm. Paths run through logic gates and end at top-level pins, flops and banks.</p>
+        <p class="note">The longest wire path into it is ${fmt(c.upLen)} ${UNIT}, and out of it ${fmt(c.dnLen)} ${UNIT}. Paths run through logic gates and end at top-level pins, flops and banks.</p>
         <div style="display:grid;gap:8px"><div class="label" style="color:var(--ink)">Paths into it start at</div>${listed(c.starts)}</div>
         <div style="display:grid;gap:8px"><div class="label" style="color:var(--ink)">Paths out of it end at</div>${listed(c.stops)}</div>
         <p class="note">${inCones.length ? `def2graph's cones of ${inCones.slice(0, 8).map(esc).join(", ")}${inCones.length > 8 ? ` and ${inCones.length - 8} more` : ""} contain it.` : "No def2graph cone contains it."}</p>`;
@@ -664,12 +699,12 @@ function boot(D) {
       const P = sel.path, gates = P.nodes.filter(isComb).length;
       el.insertAdjacentHTML("beforeend", `<div style="display:grid;gap:8px;border-top:1px solid var(--line);padding-top:12px">
         <div class="sel-head"><span class="label">Paths through the clicked wire</span><button class="btn clear" type="button" id="clrPath">Clear path</button></div>
-        <p class="note">${P.segs.size} wires and ${gates} logic gates. The longest route through the clicked wire is ${fmt(P.total)} µm of wire. The clicked wire is ${esc(nameOf(SI[P.k][0]))}.${esc(SI[P.k][1])} → ${esc(nameOf(SI[P.k][2]))}.${esc(SI[P.k][3])}.</p>
+        <p class="note">${P.segs.size} wires and ${gates} logic gates. The longest route through the clicked wire is ${fmt(P.total)} ${UNIT} of wire. The clicked wire is ${esc(nameOf(SI[P.k][0]))}.${esc(SI[P.k][1])} → ${esc(nameOf(SI[P.k][2]))}.${esc(SI[P.k][3])}.</p>
         <p class="note">${P.side.length} other inputs feed these gates from off the paths (thin grey lines).</p>
-        <div class="tscroll" style="max-height:320px"><table><thead><tr><th>Cell or pin</th><th>Type</th><th class="n">Longest wire µm to here</th><th>Other inputs</th></tr></thead><tbody>
+        <div class="tscroll" style="max-height:320px"><table><thead><tr><th>Cell or pin</th><th>Type</th><th class="n">Longest wire ${UNIT} to here</th><th>Other inputs</th></tr></thead><tbody>
         ${P.nodes.map(n => { const o = P.side.filter(j => SI[j][2] === n);
           return `<tr><td class="mono">${esc(nameOf(n))}</td><td>${n >= NI ? "top-level pin" : esc(D.cells[D.inst[n][6]])}</td><td class="n">${fmt(P.from(n))}</td>
-            <td class="mono" style="font-size:11.5px">${o.map(j => `${esc(SI[j][3])} ← ${esc(nameOf(SI[j][0]))} <span style="color:var(--faint)">${fmt(SI[j][5])} µm</span>`).join("<br>")}</td></tr>`; }).join("")}
+            <td class="mono" style="font-size:11.5px">${o.map(j => `${esc(SI[j][3])} ← ${esc(nameOf(SI[j][0]))} <span style="color:var(--faint)">${fmt(SI[j][5])} ${UNIT}</span>`).join("<br>")}</td></tr>`; }).join("")}
         </tbody></table></div></div>`);
       $("clrPath").onclick = () => { sel.path = null; drawFP(); renderSel(); };
     }
@@ -716,7 +751,7 @@ function boot(D) {
         if (!m) { s += `<rect x="${x + 1}" y="${y + 1}" width="${cw - 2}" height="${ch - 2}" rx="3" fill="none" stroke="var(--line)"/>`; return; }
         const step = Math.min(RAMP.length - 1, Math.floor((m.n / max) * (RAMP.length - 1) + 0.0001));
         const fill = RAMP[Math.max(1, step)], ink = step >= 3 ? "#ffffff" : "#14181d";
-        s += `<g class="cellr" data-b="${b}" data-tip="<b>${esc(bus)}</b> → <b>${esc(nameOf(b))}</b><br>${m.n} endpoints, depth ${m.dmin}–${m.dmax}<br>longest wire path ${fmt(m.dist)} µm">
+        s += `<g class="cellr" data-b="${b}" data-tip="<b>${esc(bus)}</b> → <b>${esc(nameOf(b))}</b><br>${m.n} endpoints, depth ${m.dmin}–${m.dmax}<br>longest wire path ${fmt(m.dist)} ${UNIT}">
           <rect x="${x + 1}" y="${y + 1}" width="${cw - 2}" height="${ch - 2}" rx="3" fill="${fill}" ${on ? 'stroke="var(--sel)" stroke-width="2.5"' : ""}/>
           ${showN ? `<text x="${x + cw / 2}" y="${y + ch / 2 + 4}" text-anchor="middle" style="fill:${ink};font-size:10.5px;font-family:var(--font-mono)">${m.n}</text>` : ""}</g>`;
       });
@@ -739,7 +774,7 @@ function boot(D) {
     for (let v = 0; v <= xmax; v += step) s += `<line class="grid" x1="${X(v)}" x2="${X(v)}" y1="${T}" y2="${T + ph}"/><text x="${X(v)}" y="${T + ph + 16}" text-anchor="middle">${v}</text>`;
     for (let v = 0; v <= ymax; v += 2) s += `<line class="grid" x1="${L}" x2="${L + pw}" y1="${Y(v)}" y2="${Y(v)}"/><text x="${L - 8}" y="${Y(v) + 4}" text-anchor="end">${v}</text>`;
     s += `<line class="axis" x1="${L}" x2="${L + pw}" y1="${T + ph}" y2="${T + ph}"/>`;
-    s += `<text x="${L + pw / 2}" y="${h - 6}" text-anchor="middle">wire length along the path, µm</text>`;
+    s += `<text x="${L + pw / 2}" y="${h - 6}" text-anchor="middle">wire length along the path, ${UNIT}</text>`;
     s += `<text transform="translate(12 ${T + ph / 2}) rotate(-90)" text-anchor="middle">logic depth</text>`;
     const selName = sel && sel.kind === "port" ? sel.name : null, selBank = sel && sel.kind !== "port" ? sel.i : null;
     const on = e => (selName && e.port === selName) || (selBank !== null && e.i === selBank);
@@ -750,7 +785,7 @@ function boot(D) {
       s += `<circle class="dot" cx="${X(e.dist).toFixed(1)}" cy="${Y(e.depth + jit).toFixed(1)}" r="${lit ? 5 : 4}"
         fill="var(${e.type === "memory" ? "--mem" : e.type === "flop" ? "--flop" : "--port"})" stroke="var(--panel)" stroke-width="1.5"
         opacity="${faded ? 0.15 : 0.85}" data-p="${esc(e.port)}"
-        data-tip="<b>${esc(e.port)}</b> → <b>${esc(nameOf(e.i))}</b>${e.pin ? "." + esc(e.pin) : ""}<br>${e.type === "port" ? "top-level pin" : e.type}, depth ${e.depth}, ${fmt(e.dist)} µm"/>`;
+        data-tip="<b>${esc(e.port)}</b> → <b>${esc(nameOf(e.i))}</b>${e.pin ? "." + esc(e.pin) : ""}<br>${e.type === "port" ? "top-level pin" : e.type}, depth ${e.depth}, ${fmt(e.dist)} ${UNIT}"/>`;
     }
     s += `<g transform="translate(${L + pw - 214} ${T + 4})"><rect width="214" height="22" rx="4" fill="var(--panel)" opacity="0.9"/>
       <circle cx="12" cy="11" r="4" fill="var(--mem)"/><text x="20" y="15">memory</text>

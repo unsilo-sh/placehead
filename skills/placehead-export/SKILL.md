@@ -17,7 +17,7 @@ steps:
 1. **Extract** the graph from the placed DEF, LEF and Liberty files.
 2. **Obfuscate** it: replace every name with a meaningless token, and keep the key that maps
    tokens back to names on the client's side.
-3. **Verify** that the export is the same graph, with only names, order and scale changed.
+3. **Verify** that the export is the same graph, with only names, order and units changed.
 4. **Audit** the export against the design's own files, and list what it still shows.
 
 The output is one file, which the client sends to unsilo. The same steps run the same way on
@@ -146,6 +146,13 @@ The defaults are unsilo's choices, not fixed rules. Explain each choice, and let
   length by one secret factor between 0.5 and 2, kept in the key. This hides the absolute die size
   and cell heights, but ratios between sizes stay visible. An analysis may use spacing rules in
   um, so the client must then tell unsilo the factor, or the results will be inexact.
+- `--units grid --ratio-fuzz 0.1` writes every x in site widths and every y in row heights, so no
+  length in um leaves the site. Use it when the client does not want to show their PDK's pitches.
+  The exact site width, row height and DBU stay in the key. The export holds one row/site ratio,
+  moved at random by up to the fuzz (10% by default), so an analysis can add dx and dy. Wire and
+  path lengths are left null. `reveal.py` turns a headroom result back into um. It replaces
+  `--scale`; use one or the other. If `obfuscate.py` says the graph has no site width and row
+  height, read them from the technology LEF's core `SITE` and pass `--site` and `--row` in um.
 - `--roles` (opt-in) gives each bus the user chooses a role from a fixed list: clock, reset,
   address, write_data, read_data, write_enable, chip_enable, select, other. The export holds the
   role, never the bus's real name. Roles make unsilo's results easier to read. The audit lists
@@ -164,5 +171,9 @@ Answer from the code. These pointers say where to look.
   which cell drives which. The audit lists these items with this design's numbers. Say this
   plainly: obfuscation hides names, not structure.
 - *Is the process or library visible?* No library, cell or process name is in the file. At scale
-  1, cell heights are in um, and a reader can match a row height to a known library.
+  1, cell heights are in um, and a reader can match a row height to a known library. With
+  `--units grid`, no um value is in the file: sizes are counts of sites and rows, and the only
+  link between the axes is a ratio fuzzed by up to 10% (`obfuscate.py`, the `grid` lines). Counts
+  are still exact: a memory of 550 sites by 227 rows can hint at a memory compiler, and round-um
+  features such as the die size can hint at a pitch. The audit lists these.
 - *Does anything run on unsilo's side before the file arrives?* No. The method runs only here.
